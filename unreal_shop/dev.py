@@ -13,3 +13,12 @@ for name in list(sys.modules):
 importlib.invalidate_caches()
 
 import unreal_shop
+
+
+
+
+######## connect to dev build ############
+
+import sys
+
+sys.path.insert(0, r"H:\Desktop\unreal_pipe_repo\Unreal-shop")
