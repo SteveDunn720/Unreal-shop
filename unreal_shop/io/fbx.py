@@ -172,12 +172,16 @@ def import_fbx_file(
             _set_fbx_options(mesh_data, mesh_options)
 
     # Animation settings.
+        # Animation settings.
     elif import_type == "animation":
         anim_data = settings.anim_sequence_import_data
 
         _set_fbx_options(
             anim_data,
             {
+                "animation_length": (
+                    unreal.FBXAnimationLengthImportType.FBXALIT_ANIMATED_KEY
+                ),
                 "use_default_sample_rate": False,
                 "custom_sample_rate": sample_rate,
                 "import_custom_attribute": True,
