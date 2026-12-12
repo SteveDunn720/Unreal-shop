@@ -5,6 +5,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from unreal_shop.asset.core import asset_exists
 from .catalog import RIGS, ANIMATIONS
 from . import operations as ops
+from .style import apply_dark_style
+from .thumbnail import ThumbnailClient
 
 _app = None
 _window = None
@@ -13,11 +15,13 @@ _pumping = False
 
 
 class Browser(QtWidgets.QDialog):
-    def __init__(self, rigs=RIGS, animations=ANIMATIONS):
+    def __init__(self, rigs=RIGS, animations=ANIMATIONS, *, live_thumbnails=False):
         super().__init__()
         self.rigs = {r.name: r for r in rigs}
         self.animations = tuple(animations)
         self.busy = False
+        apply_dark_style(self)
+        self.thumbnails = ThumbnailClient(self) if live_thumbnails else None
         self.setWindowTitle('Unreal-shop | Production Importer')
         self.resize(1040, 690)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -34,7 +38,7 @@ class Browser(QtWidgets.QDialog):
         self.mode = QtWidgets.QComboBox()
         self.mode.addItems(['sequential', 'batch'])
         refresh = QtWidgets.QPushButton('Refresh')
-        refresh.clicked.connect(self.refresh)
+        refresh.clicked.connect(self.refresh_thumbnails)
         for label, widget in [('Character', self.character), ('Sequence', self.sequence), ('Mode', self.mode)]:
             toolbar.addWidget(QtWidgets.QLabel(label))
             toolbar.addWidget(widget)
@@ -51,8 +55,8 @@ class Browser(QtWidgets.QDialog):
         self.cards.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         self.cards.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
         self.cards.setMovement(QtWidgets.QListView.Movement.Static)
-        self.cards.setIconSize(QtCore.QSize(100, 84))
-        self.cards.setGridSize(QtCore.QSize(140, 128))
+        self.cards.setIconSize(QtCore.QSize(128, 128))
+        self.cards.setGridSize(QtCore.QSize(150, 174))
         self.cards.itemClicked.connect(self.rig_clicked)
         ll.addWidget(self.cards)
         splitter.addWidget(left)
@@ -81,12 +85,33 @@ class Browser(QtWidgets.QDialog):
         self.sequence.currentIndexChanged.connect(self.refresh)
         self.character.currentIndexChanged.connect(self.refresh)
         self.filter_character.toggled.connect(self.refresh)
+        if self.thumbnails is not None:
+            self.thumbnails.ready.connect(self.thumbnail_ready)
+            self.thumbnails.failed.connect(self.thumbnail_failed)
         self.refresh()
+
+    def refresh_thumbnails(self):
+        if self.thumbnails is not None:
+            self.thumbnails.clear()
+        self.refresh()
+
+    def thumbnail_ready(self, path, icon):
+        for index in range(self.cards.count()):
+            item = self.cards.item(index)
+            if item.toolTip() == path:
+                item.setIcon(icon)
+
+    def thumbnail_failed(self, path, error):
+        self.log.appendPlainText(f"[THUMBNAIL] {path}: {error}")
 
     def icon(self, entry, present):
         if present and entry.thumbnail and Path(entry.thumbnail).is_file():
             return QtGui.QIcon(str(entry.thumbnail))
-        pix = QtGui.QPixmap(100, 84)
+        if present and self.thumbnails is not None:
+            icon = self.thumbnails.request(entry.asset_path)
+            if icon is not None:
+                return icon
+        pix = QtGui.QPixmap(128, 128)
         pix.fill(QtGui.QColor('#333b45' if present else '#25282d'))
         if present:
             painter = QtGui.QPainter(pix)
@@ -166,7 +191,7 @@ class Browser(QtWidgets.QDialog):
         finally:
             self.busy = False
             self.setEnabled(True)
-            self.refresh()
+            self.refresh_thumbnails()
 
     def run_one(self, name, action):
         self.execute(lambda: self.report(ops.attempt(name, action)))
@@ -208,7 +233,7 @@ def _cleanup(*_):
     _window = None
 
 
-def show():
+def show(*, live_thumbnails=False):
     global _app, _window, _tick
     if _window is not None:
         _window.show()
@@ -216,7 +241,7 @@ def show():
         _window.activateWindow()
         return _window
     _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    _window = Browser()
+    _window = Browser(live_thumbnails=live_thumbnails)
     _window.destroyed.connect(_cleanup)
     _window.show()
     unreal.parent_external_window_to_slate(int(_window.winId()))
