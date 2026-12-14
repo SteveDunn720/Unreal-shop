@@ -2,24 +2,52 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from unreal_shop.types import AssetType
+from unreal_shop.naming import get_asset_name
 
 
 @dataclass(frozen=True)
 class RigEntry:
+    """Information about an available production rig."""
+
     name: str
     source: Path | None
-    destination: str = '/Game/Testing'
+    destination: str = "/Game/Testing"
     thumbnail: Path | None = None
+
     display_name: str | None = None
-    asset_type: AssetType = 'character'
+    asset_type: AssetType = "character"
 
     @property
     def label(self) -> str:
         return self.display_name or self.name
 
     @property
+    def directory(self) -> str:
+        return f"{self.destination.rstrip('/')}/{self.name}"
+
+    @property
+    def mesh_name(self) -> str:
+        return get_asset_name(self.name, "skeletal_mesh")
+
+    @property
+    def skeleton_name(self) -> str:
+        return get_asset_name(self.name, "skeleton")
+
+    @property
+    def physics_name(self) -> str:
+        return get_asset_name(self.name, "physics_asset")
+
+    @property
     def asset_path(self) -> str:
-        return f'{self.destination.rstrip("/")}/{self.name}/SK_{self.name}'
+        return f"{self.directory}/{self.mesh_name}"
+
+    @property
+    def skeleton_path(self) -> str:
+        return f"{self.directory}/{self.skeleton_name}"
+
+    @property
+    def physics_path(self) -> str:
+        return f"{self.directory}/{self.physics_name}"
 
 
 @dataclass(frozen=True)
@@ -28,19 +56,35 @@ class AnimationEntry:
     sequence: str
     character: str
     source: Path | None
-    destination: str = '/Game/Testing/Animations'
+    destination: str = "/Game/Testing/Animations"
+
+    @property
+    def asset_name(self) -> str:
+        return get_asset_name(self.name, "animation")
 
     @property
     def asset_path(self) -> str:
-        return f'{self.destination.rstrip("/")}/{self.name}'
+        return f"{self.destination.rstrip('/')}/{self.asset_name}"
 
 
 RIGS = (
-    RigEntry('Thiago', Path(r'\\cs-samba.cs.byu.edu\job\lantern\Production\asset\Characters\thiago\publish\rig\thiago.fbx')),
-    RigEntry('Guard', None),
+    RigEntry(
+        "Thiago",
+        Path(
+            r"\\cs-samba.cs.byu.edu\job\lantern\Production\asset\Characters\thiago\publish\rig\thiago.fbx"
+        ),
+    ),
+    RigEntry("Guard", None),
 )
 ANIMATIONS = (
-    AnimationEntry('A_thiago_testanim', 'Testing', 'Thiago', Path(r'J:\lantern\Production\shot\A_thiago_testanim\anim\fbx\A_thiago_testanim.fbx')),
-    AnimationEntry('A_guard_example', 'Testing', 'Guard', None),
-    AnimationEntry('A_thiago_example', 'SQ020', 'Thiago', None),
+    AnimationEntry(
+        "A_thiago_testanim",
+        "Testing",
+        "Thiago",
+        Path(
+            r"J:\lantern\Production\shot\A_thiago_testanim\anim\fbx\A_thiago_testanim.fbx"
+        ),
+    ),
+    AnimationEntry("A_guard_example", "Testing", "Guard", None),
+    AnimationEntry("A_thiago_example", "SQ020", "Thiago", None),
 )
