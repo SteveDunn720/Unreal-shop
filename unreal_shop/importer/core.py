@@ -3,7 +3,8 @@ from pathlib import Path
 
 import unreal
 
-from unreal_shop.asset.core import save_asset
+from unreal_shop.asset.core import asset_exists, save_asset
+from unreal_shop.naming import get_asset_name
 from unreal_shop.asset.material import Mesh
 
 
@@ -20,17 +21,17 @@ def get_mesh_name(
     *,
     skeletal: bool = False,
 ) -> str:
-    """Construct the default name for a mesh."""
-    prefix = "SK" if skeletal else "SM"
+    """Construct the default Unreal mesh name."""
 
-    return f"{prefix}_{name}"
+    return get_asset_name(
+        name,
+        "skeletal_mesh" if skeletal else "static_mesh",
+    )
 
 
 def get_source_file(mesh: Mesh) -> Path | None:
     """Retrieve the original import filepath of a mesh."""
-    import_data = mesh.get_editor_property(
-        "asset_import_data"
-    )
+    import_data = mesh.get_editor_property("asset_import_data")
 
     if import_data is None:
         return None
@@ -56,3 +57,38 @@ def save_assets(
             raise RuntimeError(f"Failed to save asset: {path}")
 
         saved.add(path)
+
+
+def rename_imported_asset(
+    asset: unreal.Object,
+    directory: str,
+    name: str,
+) -> unreal.Object:
+    """Rename an imported asset without replacing existing assets."""
+
+    current_path = asset.get_path_name().split(".", 1)[0]
+    destination_path = f"{directory.rstrip('/')}/{name}"
+
+    # Already named correctly.
+    if current_path == destination_path:
+        return asset
+
+    # Never overwrite another production asset.
+    if asset_exists(destination_path):
+        raise FileExistsError(
+            f"Cannot rename {current_path}: " f"{destination_path} already exists."
+        )
+
+    subsystem = unreal.get_editor_subsystem(unreal.EditorAssetSubsystem)
+
+    if not subsystem.rename_loaded_asset(
+        asset,
+        destination_path,
+    ):
+        raise RuntimeError(
+            f"Failed to rename asset:\n"
+            f"    Source: {current_path}\n"
+            f"    Destination: {destination_path}"
+        )
+
+    return asset

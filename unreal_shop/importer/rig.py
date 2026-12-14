@@ -18,10 +18,13 @@ from unreal_shop.asset.skeletal import (
 from unreal_shop.io.core import validate_file
 from unreal_shop.io.fbx import import_fbx_file
 
+from unreal_shop.naming import get_asset_name
+
 from .core import (
     get_asset_directory,
     get_mesh_name,
     get_source_file,
+    rename_imported_asset,
     save_assets,
 )
 from .data import AssetType, RigInfo
@@ -50,9 +53,7 @@ def _build_rig_info(
         primary_mesh = meshes[0]
 
     if primary_mesh not in meshes:
-        raise ValueError(
-            "Primary mesh must belong to the supplied meshes."
-        )
+        raise ValueError("Primary mesh must belong to the supplied meshes.")
 
     skeleton = get_skeleton(primary_mesh)
     skeleton_path = skeleton.get_path_name()
@@ -62,8 +63,7 @@ def _build_rig_info(
 
         if mesh_skeleton.get_path_name() != skeleton_path:
             raise ValueError(
-                f"Mesh {mesh.get_name()} uses a different "
-                f"skeleton than rig {name}."
+                f"Mesh {mesh.get_name()} uses a different " f"skeleton than rig {name}."
             )
 
     return RigInfo(
@@ -75,6 +75,61 @@ def _build_rig_info(
         skeletal_meshes=meshes,
         primary_mesh=primary_mesh,
     )
+
+
+def _rename_generated_rig_assets(
+    rig: RigInfo,
+    imported_assets: list[unreal.Object],
+    *,
+    rename_skeleton: bool = True,
+    rename_physics: bool = True,
+) -> None:
+    """Apply naming conventions to newly generated rig assets.
+
+    Existing or externally supplied assets are left unchanged.
+    """
+
+    imported_paths = {asset.get_path_name() for asset in imported_assets}
+
+    if rename_skeleton:
+        skeleton = rig.skeleton
+
+        if skeleton.get_path_name() in imported_paths:
+            rename_imported_asset(
+                asset=skeleton,
+                directory=rig.directory,
+                name=get_asset_name(
+                    rig.name,
+                    "skeleton",
+                ),
+            )
+
+    if not rename_physics:
+        return
+
+    physics_assets = [
+        asset for asset in rig.physics_assets if asset.get_path_name() in imported_paths
+    ]
+
+    for physics_asset in physics_assets:
+        # Multiple physics assets may belong to
+        # different meshes within the same rig.
+        if len(physics_assets) > 1:
+            log.warning(
+                "Multiple physics assets generated for %s. "
+                "Preserving their original names.",
+                rig.name,
+            )
+            break
+
+        rename_imported_asset(
+            asset=physics_asset,
+            directory=rig.directory,
+            name=get_asset_name(
+                rig.name,
+                "physics_asset",
+            ),
+        )
 
 
 def rig_exists(
@@ -118,9 +173,7 @@ def get_rig(
     mesh_name = mesh_name or get_mesh_name(name, skeletal=True)
 
     if not directory_exists(directory):
-        raise FileNotFoundError(
-            f"Rig directory does not exist: {directory}"
-        )
+        raise FileNotFoundError(f"Rig directory does not exist: {directory}")
 
     primary_mesh = resolve_asset(
         f"{directory}/{mesh_name}",
@@ -137,9 +190,7 @@ def get_rig(
 
     # Only include meshes belonging to the same skeleton.
     meshes = [
-        mesh
-        for mesh in meshes
-        if get_skeleton(mesh).get_path_name() == skeleton_path
+        mesh for mesh in meshes if get_skeleton(mesh).get_path_name() == skeleton_path
     ]
 
     if primary_mesh not in meshes:
@@ -167,6 +218,7 @@ def import_rig(
     materials: bool = False,
     textures: bool = False,
     create_physics_asset: bool = False,
+    rename_generated_assets: bool = True,
     save: bool = True,
     options: Mapping[str, Any] | None = None,
     mesh_options: Mapping[str, Any] | None = None,
@@ -206,8 +258,7 @@ def import_rig(
         mesh_name=mesh_name,
     ):
         raise FileExistsError(
-            f"Rig already exists: {name}. "
-            "Use update_rig() instead."
+            f"Rig already exists: {name}. " "Use update_rig() instead."
         )
 
     create_directory(directory)
@@ -224,9 +275,7 @@ def import_rig(
     import_options.update(
         {
             "automated_import_should_detect_type": False,
-            "mesh_type_to_import": (
-                unreal.FBXImportType.FBXIT_SKELETAL_MESH
-            ),
+            "mesh_type_to_import": (unreal.FBXImportType.FBXIT_SKELETAL_MESH),
             "import_mesh": True,
             "import_as_skeletal": True,
             "import_animations": False,
@@ -250,30 +299,18 @@ def import_rig(
         mesh_options=mesh_options,
     )
 
-    meshes = [
-        asset
-        for asset in assets
-        if isinstance(asset, unreal.SkeletalMesh)
-    ]
+    meshes = [asset for asset in assets if isinstance(asset, unreal.SkeletalMesh)]
 
     if not meshes:
-        raise RuntimeError(
-            f"No skeletal meshes were imported from {filepath}"
-        )
+        raise RuntimeError(f"No skeletal meshes were imported from {filepath}")
 
     primary_mesh = next(
-        (
-            mesh
-            for mesh in meshes
-            if mesh.get_name() == mesh_name
-        ),
+        (mesh for mesh in meshes if mesh.get_name() == mesh_name),
         None,
     )
 
     if primary_mesh is None:
-        raise RuntimeError(
-            f"Expected primary mesh {mesh_name} was not imported."
-        )
+        raise RuntimeError(f"Expected primary mesh {mesh_name} was not imported.")
 
     rig = _build_rig_info(
         name=name,
@@ -285,11 +322,29 @@ def import_rig(
     )
 
     # Validate that the supplied skeleton was reused.
+
     if skeleton is not None:
         if rig.skeleton_path != skeleton.get_path_name():
-            raise RuntimeError(
-                f"The requested skeleton was not reused for {name}."
-            )
+            raise RuntimeError(f"The requested skeleton was not reused for {name}.")
+
+    # Apply naming conventions to newly generated assets.
+    if rename_generated_assets:
+        _rename_generated_rig_assets(
+            rig=rig,
+            imported_assets=assets,
+            rename_skeleton=skeleton is None,
+            rename_physics=create_physics_asset,
+        )
+
+        # Rebuild rig information after asset renaming.
+        rig = _build_rig_info(
+            name=name,
+            directory=directory,
+            meshes=meshes,
+            asset_type=asset_type,
+            source_file=filepath,
+            primary_mesh=primary_mesh,
+        )
 
     if save:
         save_assets(
@@ -299,11 +354,7 @@ def import_rig(
                 *rig.physics_assets,
             ]
         )
-
-    log.info(
-        f"Imported {asset_type} rig: {name} "
-        f"from {filepath}"
-    )
+    log.info(f"Imported {asset_type} rig: {name} " f"from {filepath}")
 
     return rig
 
@@ -357,9 +408,7 @@ def update_rig(
     )
 
     if len(rig.skeletal_meshes) != 1:
-        raise NotImplementedError(
-            "Updating multiple-mesh rigs is not supported yet."
-        )
+        raise NotImplementedError("Updating multiple-mesh rigs is not supported yet.")
 
     mesh = rig.skeletal_mesh
     mesh_name = mesh.get_name()
@@ -367,19 +416,13 @@ def update_rig(
     skeleton_path = rig.skeleton_path
 
     # Capture existing material assignments using AssetInfo.
-    assignments = (
-        rig.get_material_assignments()
-        if preserve_materials
-        else {}
-    )
+    assignments = rig.get_material_assignments() if preserve_materials else {}
 
     # Capture the existing physics asset.
     physics_asset = None
 
     if preserve_physics_asset:
-        physics_asset = mesh.get_editor_property(
-            "physics_asset"
-        )
+        physics_asset = mesh.get_editor_property("physics_asset")
 
     # Configure the import to reuse the existing skeleton
     # without importing animation, materials, or textures.
@@ -388,9 +431,7 @@ def update_rig(
     import_options.update(
         {
             "automated_import_should_detect_type": False,
-            "mesh_type_to_import": (
-                unreal.FBXImportType.FBXIT_SKELETAL_MESH
-            ),
+            "mesh_type_to_import": (unreal.FBXImportType.FBXIT_SKELETAL_MESH),
             "import_mesh": True,
             "import_as_skeletal": True,
             "import_animations": False,
@@ -433,11 +474,7 @@ def update_rig(
         mesh_options=skeletal_options,
     )
 
-    meshes = [
-        asset
-        for asset in assets
-        if isinstance(asset, unreal.SkeletalMesh)
-    ]
+    meshes = [asset for asset in assets if isinstance(asset, unreal.SkeletalMesh)]
 
     if len(meshes) != 1:
         raise RuntimeError(
@@ -459,9 +496,7 @@ def update_rig(
     updated_skeleton = get_skeleton(mesh)
 
     if updated_skeleton.get_path_name() != skeleton_path:
-        raise RuntimeError(
-            f"Skeleton changed while updating rig: {name}"
-        )
+        raise RuntimeError(f"Skeleton changed while updating rig: {name}")
 
     # Restore the original physics asset assignment.
     if preserve_physics_asset:
@@ -496,9 +531,6 @@ def update_rig(
             ]
         )
 
-    log.info(
-        f"Updated {asset_type} rig: {name} "
-        f"from {filepath}"
-    )
+    log.info(f"Updated {asset_type} rig: {name} " f"from {filepath}")
 
     return updated_rig
