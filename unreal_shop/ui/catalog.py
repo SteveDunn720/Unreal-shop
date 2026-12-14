@@ -58,13 +58,32 @@ class AnimationEntry:
     source: Path | None
     destination: str = "/Game/Testing/Animations"
 
+    shot: str | None = None
+    namespace: str | None = None
+
+    frame_start: int | None = None
+    frame_end: int | None = None
+    export_start: int = 0
+
+    export_model: bool = False
+
     @property
     def asset_name(self) -> str:
-        return get_asset_name(self.name, "animation")
+        return get_asset_name(
+            self.name,
+            "animation",
+        )
 
     @property
     def asset_path(self) -> str:
-        return f"{self.destination.rstrip('/')}/{self.asset_name}"
+        return f"{self.destination.rstrip('/')}/" f"{self.asset_name}"
+
+    @property
+    def duration_frames(self) -> int | None:
+        if self.frame_start is None or self.frame_end is None:
+            return None
+
+        return self.frame_end - self.frame_start + 1
 
 
 RIGS = (
