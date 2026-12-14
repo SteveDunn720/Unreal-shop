@@ -1,5 +1,4 @@
 """Editor-thread operations; independent of Qt."""
-from dataclasses import dataclass
 from time import perf_counter
 from collections.abc import Callable, Iterable
 import unreal
@@ -10,11 +9,7 @@ from unreal_shop.io.fbx import import_fbx_file
 from .catalog import RigEntry, AnimationEntry
 
 
-@dataclass
-class Result:
-    name: str
-    status: str
-    message: str = ''
+from unreal_shop.backend.core import Result, attempt
 
 
 def _source(entry):
@@ -32,7 +27,7 @@ def load_rig(entry: RigEntry):
     if source is None:
         return Result(entry.name, 'skipped', 'No published FBX')
     fn = update_rig if asset_exists(entry.asset_path) else import_rig
-    fn(name=entry.name, filepath=source, destination=entry.destination, asset_type='character')
+    fn(name=entry.name, filepath=source, destination=entry.destination, asset_type=entry.asset_type)
     return Result(entry.name, 'ok')
 
 
@@ -89,13 +84,6 @@ def _task(entry, skeleton):
         replace_existing_settings=True, save=True, options=ui, factory=unreal.FbxFactory()).items():
         task.set_editor_property(key, value)
     return task
-
-
-def attempt(name, fn):
-    try:
-        return fn()
-    except Exception as exc:
-        return Result(name, 'failed', str(exc))
 
 
 def import_animations(entries: Iterable[AnimationEntry], rigs: dict[str, RigEntry], *,

@@ -1,10 +1,9 @@
 """Modeless PySide6 browser for Unreal-shop."""
 from pathlib import Path
-import unreal
 from PySide6 import QtCore, QtGui, QtWidgets
-from unreal_shop.asset.core import asset_exists
+from unreal_shop.backend import editor_module, get_backend
+from unreal_shop.backend.core import attempt
 from .catalog import RIGS, ANIMATIONS
-from . import operations as ops
 from .style import apply_dark_style
 from .thumbnail import ThumbnailClient
 
@@ -12,17 +11,19 @@ _app = None
 _window = None
 _tick = None
 _pumping = False
+_editor = None
 
 
 class Browser(QtWidgets.QDialog):
-    def __init__(self, rigs=RIGS, animations=ANIMATIONS, *, live_thumbnails=False):
+    def __init__(self, rigs=None, animations=None, *, backend=None, live_thumbnails=False):
         super().__init__()
-        self.rigs = {r.name: r for r in rigs}
-        self.animations = tuple(animations)
+        self.backend = get_backend() if backend is None else backend
+        self.rigs = {r.name: r for r in (RIGS if rigs is None else rigs)}
+        self.animations = tuple(ANIMATIONS if animations is None else animations)
         self.busy = False
         apply_dark_style(self)
-        self.thumbnails = ThumbnailClient(self) if live_thumbnails else None
-        self.setWindowTitle('Unreal-shop | Production Importer')
+        self.thumbnails = ThumbnailClient(self) if live_thumbnails and not self.backend.is_mock else None
+        self.setWindowTitle('Unreal-shop | Production Importer' + (' [MOCK]' if self.backend.is_mock else ''))
         self.resize(1040, 690)
         self.setAttribute(QtCore.Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QtWidgets.QVBoxLayout(self)
@@ -31,7 +32,8 @@ class Browser(QtWidgets.QDialog):
         layout.addWidget(title)
         toolbar = QtWidgets.QHBoxLayout()
         self.character = QtWidgets.QComboBox()
-        self.character.addItems(self.rigs)
+        for rig in self.rigs.values():
+            self.character.addItem(rig.label, rig.name)
         self.sequence = QtWidgets.QComboBox()
         self.sequence.addItems(['All sequences', *sorted({a.sequence for a in self.animations})])
         self.filter_character = QtWidgets.QCheckBox('Selected character only')
@@ -125,55 +127,63 @@ class Browser(QtWidgets.QDialog):
             return
         self.cards.clear()
         for rig in self.rigs.values():
-            present = asset_exists(rig.asset_path)
-            item = QtWidgets.QListWidgetItem(self.icon(rig, present), f'{rig.name}\n{"Imported" if present else "Not imported"}')
+            present = self.backend.asset_exists(rig.asset_path)
+            item = QtWidgets.QListWidgetItem(self.icon(rig, present), f'{rig.label}\n{"Imported" if present else "Not imported"}')
             item.setData(QtCore.Qt.ItemDataRole.UserRole, rig.name)
             item.setToolTip(rig.asset_path)
             self.cards.addItem(item)
-            if rig.name == self.character.currentText():
+            if rig.name == self.character.currentData():
                 item.setSelected(True)
         self.tree.clear()
         groups = {}
         for i, anim in enumerate(self.animations):
             if self.sequence.currentIndex() and anim.sequence != self.sequence.currentText():
                 continue
-            if self.filter_character.isChecked() and anim.character != self.character.currentText():
+            if self.filter_character.isChecked() and anim.character != self.character.currentData():
                 continue
             if anim.sequence not in groups:
                 groups[anim.sequence] = QtWidgets.QTreeWidgetItem(self.tree, [anim.sequence])
-            item = QtWidgets.QTreeWidgetItem(groups[anim.sequence], [anim.name, anim.character, 'Imported' if asset_exists(anim.asset_path) else 'Missing'])
+            item = QtWidgets.QTreeWidgetItem(groups[anim.sequence], [anim.name, anim.character, 'Imported' if self.backend.asset_exists(anim.asset_path) else 'Missing'])
             item.setData(0, QtCore.Qt.ItemDataRole.UserRole, i)
             item.setToolTip(0, anim.asset_path)
         self.tree.expandAll()
 
     def rig_clicked(self, item):
         name = item.data(QtCore.Qt.ItemDataRole.UserRole)
-        self.character.setCurrentText(name)
+        self.character.setCurrentIndex(self.character.findData(name))
         entry = self.rigs[name]
-        self.popup(entry, lambda: ops.load_rig(entry))
+        self.popup(entry, lambda: self.backend.load_rig(entry))
 
     def animation_clicked(self, item, _column):
         index = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
         if index is not None:
             entry = self.animations[index]
-            self.popup(entry, lambda: ops.load_animation(entry, self.rigs))
+            self.popup(entry, lambda: self.backend.load_animation(entry, self.rigs))
 
     def popup(self, entry, action):
         if self.busy:
             return
-        present = asset_exists(entry.asset_path)
+        present = self.backend.asset_exists(entry.asset_path)
         menu = QtWidgets.QMenu(self)
         run = menu.addAction('Reimport' if present else 'Import')
         run.setEnabled(entry.source is not None)
         run.triggered.connect(lambda: self.run_one(entry.name, action))
         browse = menu.addAction('Show in Content Browser')
         browse.setEnabled(present)
-        browse.triggered.connect(lambda: ops.sync(entry))
+        browse.triggered.connect(lambda: self.navigate(entry))
         menu.addSeparator()
         info = menu.addAction(str(entry.source or 'No source configured'))
         info.setEnabled(False)
         menu.aboutToHide.connect(menu.deleteLater)
         menu.popup(QtGui.QCursor.pos())
+
+    def navigate(self, entry):
+        try:
+            self.backend.sync(entry)
+            if self.backend.is_mock:
+                self.log.appendPlainText(f'[MOCK] Navigate: {entry.asset_path}')
+        except Exception as exc:
+            self.log.appendPlainText(f'[FAILED] {exc}')
 
     def report(self, result):
         self.log.appendPlainText(f'[{result.status.upper()}] {result.name}: {result.message}')
@@ -194,15 +204,15 @@ class Browser(QtWidgets.QDialog):
             self.refresh_thumbnails()
 
     def run_one(self, name, action):
-        self.execute(lambda: self.report(ops.attempt(name, action)))
+        self.execute(lambda: self.report(attempt(name, action)))
 
     def run_batch(self, include_rig):
-        name = self.character.currentText()
+        name = self.character.currentData()
         if not name:
             return
         # Always all catalog animations for character, regardless of UI filters.
         def run():
-            results, elapsed = ops.import_character_animations(name, self.animations, self.rigs,
+            results, elapsed = self.backend.import_character_animations(name, self.animations, self.rigs,
                 mode=self.mode.currentText(), include_rig=include_rig, report=self.report)
             self.log.appendPlainText(f'Finished in {elapsed:.2f}s | ' + ' | '.join(f'{s}: {sum(r.status == s for r in results)}' for s in ('ok','skipped','failed')))
         self.execute(run)
@@ -226,24 +236,30 @@ def _pump(_delta):
 
 
 def _cleanup(*_):
-    global _window, _tick
-    if _tick is not None:
-        unreal.unregister_slate_post_tick_callback(_tick)
-        _tick = None
+    global _window, _tick, _editor
+    if _tick is not None and _editor is not None:
+        _editor.unregister_slate_post_tick_callback(_tick)
+    _tick = None
+    _editor = None
     _window = None
 
 
-def show(*, live_thumbnails=False):
-    global _app, _window, _tick
+def show(*, rigs=None, animations=None, backend=None, live_thumbnails=False):
+    """Show a modeless window; outside Unreal the caller owns app.exec()."""
+    global _app, _window, _tick, _editor
     if _window is not None:
+        if rigs is not None or animations is not None or backend is not None:
+            raise RuntimeError('Close the current importer before changing its catalog or backend.')
         _window.show()
         _window.raise_()
         _window.activateWindow()
         return _window
+    _editor = editor_module()
     _app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    _window = Browser(live_thumbnails=live_thumbnails)
+    _window = Browser(rigs, animations, backend=backend, live_thumbnails=live_thumbnails)
     _window.destroyed.connect(_cleanup)
     _window.show()
-    unreal.parent_external_window_to_slate(int(_window.winId()))
-    _tick = unreal.register_slate_post_tick_callback(_pump)
+    if _editor is not None:
+        _editor.parent_external_window_to_slate(int(_window.winId()))
+        _tick = _editor.register_slate_post_tick_callback(_pump)
     return _window
