@@ -10,6 +10,7 @@ class RigEntry:
     """Information about an available production rig."""
 
     name: str
+    character_code: str | None = None
     source: Path | None
     destination: str = "/Game/Testing"
     thumbnail: Path | None = None
@@ -66,6 +67,10 @@ class AnimationEntry:
     export_start: int = 0
 
     export_model: bool = False
+    
+    character_code: str | None = None
+    subshot: str | None = None
+    instance: str | None = None
 
     @property
     def asset_name(self) -> str:
