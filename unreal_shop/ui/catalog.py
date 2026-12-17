@@ -2,7 +2,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from unreal_shop.types import AssetType
-from unreal_shop.naming import get_asset_name
+from unreal_shop.naming import (
+    get_asset_name,
+    resolve_character_code,
+)
 
 
 @dataclass(frozen=True)
@@ -16,6 +19,14 @@ class RigEntry:
 
     display_name: str | None = None
     asset_type: AssetType = "character"
+    character_code: str | None = None
+
+    @property
+    def resolved_character_code(self) -> str:
+        return resolve_character_code(
+            self.name,
+            self.character_code,
+        )
 
     @property
     def label(self) -> str:
@@ -52,10 +63,13 @@ class RigEntry:
 
 @dataclass(frozen=True)
 class AnimationEntry:
+    # Required fields
     name: str
     sequence: str
     character: str
     source: Path | None
+
+    # Optional fields
     destination: str = "/Game/Testing/Animations"
 
     shot: str | None = None
@@ -66,6 +80,10 @@ class AnimationEntry:
     export_start: int = 0
 
     export_model: bool = False
+
+    character_code: str | None = None
+    subshot: str | None = None
+    instance: str | None = None
 
     @property
     def asset_name(self) -> str:
@@ -84,6 +102,20 @@ class AnimationEntry:
             return None
 
         return self.frame_end - self.frame_start + 1
+    @property
+    def resolved_character_code(self) -> str:
+        return resolve_character_code(
+            self.character,
+            self.character_code,
+        )
+
+    @property
+    def shot_name(self) -> str:
+        return self.shot or self.name
+
+    @property
+    def is_subshot(self) -> bool:
+        return self.subshot is not None
 
 
 RIGS = (

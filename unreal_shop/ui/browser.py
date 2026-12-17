@@ -1,9 +1,11 @@
 """Modeless PySide6 browser for Unreal-shop."""
+
+from __future__ import annotations
 from pathlib import Path
 from PySide6 import QtCore, QtGui, QtWidgets
 from unreal_shop.backend import editor_module, get_backend
-from unreal_shop.backend.core import attempt
-from .catalog import RIGS, ANIMATIONS
+from unreal_shop.backend.core import Result, attempt
+from .catalog import RIGS, ANIMATIONS, AnimationEntry, RigEntry
 from .style import apply_dark_style
 from .thumbnail import ThumbnailClient
 
@@ -57,8 +59,8 @@ class Browser(QtWidgets.QDialog):
         self.cards.setViewMode(QtWidgets.QListView.ViewMode.IconMode)
         self.cards.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
         self.cards.setMovement(QtWidgets.QListView.Movement.Static)
-        self.cards.setIconSize(QtCore.QSize(128, 128))
-        self.cards.setGridSize(QtCore.QSize(150, 174))
+        self.cards.setIconSize(QtCore.QSize(64, 64))
+        self.cards.setGridSize(QtCore.QSize(100, 110))
         self.cards.itemClicked.connect(self.rig_clicked)
         ll.addWidget(self.cards)
         splitter.addWidget(left)
@@ -66,7 +68,9 @@ class Browser(QtWidgets.QDialog):
         rl = QtWidgets.QVBoxLayout(right)
         rl.addWidget(QtWidgets.QLabel('ANIMATIONS BY SEQUENCE'))
         self.tree = QtWidgets.QTreeWidget()
-        self.tree.setHeaderLabels(['Sequence / Animation', 'Character', 'In project'])
+        self.tree.setHeaderLabels(
+            ["Sequence / Shot / Animation", "Character", "In project"]
+        )
         self.tree.header().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
         self.tree.itemClicked.connect(self.animation_clicked)
         rl.addWidget(self.tree)
@@ -121,6 +125,44 @@ class Browser(QtWidgets.QDialog):
             painter.drawText(pix.rect(), QtCore.Qt.AlignmentFlag.AlignCenter, 'SK')
             painter.end()
         return QtGui.QIcon(pix)
+    
+    def update_group_status(self, item) -> tuple[int, int]:
+        """Recursively count imported and available animations."""
+
+        data = item.data(
+            0,
+            QtCore.Qt.ItemDataRole.UserRole,
+        )
+
+        if data is not None and data[0] == "animation":
+            entry = self.animations[data[1]]
+
+            imported = int(
+                self.backend.asset_exists(entry.asset_path)
+            )
+
+            return imported, 1
+
+        imported = 0
+        total = 0
+
+        for index in range(item.childCount()):
+            child = item.child(index)
+
+            child_imported, child_total = (
+                self.update_group_status(child)
+            )
+
+            imported += child_imported
+            total += child_total
+
+        if total:
+            item.setText(
+                2,
+                f"{imported}/{total} imported",
+            )
+
+        return imported, total
 
     def refresh(self, *_):
         if self.busy:
@@ -135,17 +177,125 @@ class Browser(QtWidgets.QDialog):
             if rig.name == self.character.currentData():
                 item.setSelected(True)
         self.tree.clear()
-        groups = {}
-        for i, anim in enumerate(self.animations):
-            if self.sequence.currentIndex() and anim.sequence != self.sequence.currentText():
+
+        sequence_groups = {}
+        shot_groups = {}
+        subshot_groups = {}
+
+        role = QtCore.Qt.ItemDataRole.UserRole
+
+        for index, anim in enumerate(self.animations):
+
+            if (
+                self.sequence.currentIndex()
+                and anim.sequence != self.sequence.currentText()
+            ):
                 continue
-            if self.filter_character.isChecked() and anim.character != self.character.currentData():
+
+            if (
+                self.filter_character.isChecked()
+                and anim.character != self.character.currentData()
+            ):
                 continue
-            if anim.sequence not in groups:
-                groups[anim.sequence] = QtWidgets.QTreeWidgetItem(self.tree, [anim.sequence])
-            item = QtWidgets.QTreeWidgetItem(groups[anim.sequence], [anim.name, anim.character, 'Imported' if self.backend.asset_exists(anim.asset_path) else 'Missing'])
-            item.setData(0, QtCore.Qt.ItemDataRole.UserRole, i)
-            item.setToolTip(0, anim.asset_path)
+
+            # Production sequence.
+            if anim.sequence not in sequence_groups:
+                item = QtWidgets.QTreeWidgetItem(
+                    self.tree,
+                    [anim.sequence],
+                )
+
+                item.setData(
+                    0,
+                    role,
+                    ("sequence", anim.sequence),
+                )
+
+                sequence_groups[anim.sequence] = item
+
+            sequence_item = sequence_groups[anim.sequence]
+
+            # Production shot.
+            shot_key = (
+                anim.sequence,
+                anim.shot_name,
+            )
+
+            if shot_key not in shot_groups:
+                item = QtWidgets.QTreeWidgetItem(
+                    sequence_item,
+                    [anim.shot_name],
+                )
+
+                item.setData(
+                    0,
+                    role,
+                    ("shot", shot_key),
+                )
+
+                shot_groups[shot_key] = item
+
+            shot_item = shot_groups[shot_key]
+
+            # Full animation or subshot.
+            subshot_key = (
+                anim.sequence,
+                anim.shot_name,
+                anim.subshot,
+            )
+
+            if subshot_key not in subshot_groups:
+                item = QtWidgets.QTreeWidgetItem(
+                    shot_item,
+                    [anim.subshot or "Full animation"],
+                )
+
+                item.setData(
+                    0,
+                    role,
+                    ("subshot", subshot_key),
+                )
+
+                subshot_groups[subshot_key] = item
+
+            subshot_item = subshot_groups[subshot_key]
+
+            # Individual animation.
+            rig = self.rigs.get(anim.character)
+
+            character_label = (
+                rig.label if rig else anim.character
+            )
+
+            if anim.instance:
+                character_label += f" ({anim.instance})"
+
+            present = self.backend.asset_exists(
+                anim.asset_path
+            )
+
+            item = QtWidgets.QTreeWidgetItem(
+                subshot_item,
+                [
+                    anim.name,
+                    character_label,
+                    "Imported" if present else "Missing",
+                ],
+            )
+
+            item.setData(
+                0,
+                role,
+                ("animation", index),
+            )
+
+            item.setToolTip(
+                0,
+                anim.asset_path,
+            )
+
+        self.update_group_status(self.tree.invisibleRootItem())
+
         self.tree.expandAll()
 
     def rig_clicked(self, item):
@@ -155,10 +305,71 @@ class Browser(QtWidgets.QDialog):
         self.popup(entry, lambda: self.backend.load_rig(entry))
 
     def animation_clicked(self, item, _column):
-        index = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
-        if index is not None:
-            entry = self.animations[index]
-            self.popup(entry, lambda: self.backend.load_animation(entry, self.rigs))
+        data = item.data(
+            0,
+            QtCore.Qt.ItemDataRole.UserRole,
+        )
+
+        if data is None:
+            return
+
+        kind, value = data
+
+        # Individual animation.
+        if kind == "animation":
+            entry = self.animations[value]
+
+            self.popup(
+                entry,
+                lambda: self.backend.load_animation(
+                    entry,
+                    self.rigs,
+                ),
+            )
+
+            return
+
+        # Production sequence.
+        if kind == "sequence":
+            entries = [
+                entry
+                for entry in self.animations
+                if entry.sequence == value
+            ]
+
+            name = value
+
+        # Production shot.
+        elif kind == "shot":
+            sequence, shot = value
+
+            entries = [
+                entry
+                for entry in self.animations
+                if entry.sequence == sequence
+                and entry.shot_name == shot
+            ]
+
+            name = shot
+
+        # Full animation or subshot.
+        elif kind == "subshot":
+            sequence, shot, subshot = value
+
+            entries = [
+                entry
+                for entry in self.animations
+                if entry.sequence == sequence
+                and entry.shot_name == shot
+                and entry.subshot == subshot
+            ]
+
+            name = f"{shot} / {subshot or 'Full animation'}"
+
+        else:
+            return
+
+        self.group_popup(name, entries)
 
     def popup(self, entry, action):
         if self.busy:
@@ -175,6 +386,81 @@ class Browser(QtWidgets.QDialog):
         info = menu.addAction(str(entry.source or 'No source configured'))
         info.setEnabled(False)
         menu.aboutToHide.connect(menu.deleteLater)
+        menu.popup(QtGui.QCursor.pos())
+    
+    def group_popup(
+        self,
+        name: str,
+        entries: list[AnimationEntry],
+    ):
+        """Show import options for a group of animations."""
+
+        if self.busy or not entries:
+            return
+
+        menu = QtWidgets.QMenu(self)
+
+        characters = {
+            entry.character
+            for entry in entries
+        }
+
+        missing_rigs = [
+            self.rigs[character]
+            for character in sorted(characters)
+            if not self.backend.asset_exists(
+                self.rigs[character].asset_path
+            )
+        ]
+
+        info = menu.addAction(name)
+        info.setEnabled(False)
+
+        info = menu.addAction(
+            f"{len(entries)} animations | "
+            f"{len(characters)} characters"
+        )
+        info.setEnabled(False)
+
+        menu.addSeparator()
+
+        action = menu.addAction(
+            f"Import / reimport {len(entries)} animations"
+        )
+
+        action.setEnabled(not missing_rigs)
+
+        action.triggered.connect(
+            lambda: self.run_animation_group(
+                name,
+                entries,
+            )
+        )
+
+        if missing_rigs:
+            action = menu.addAction(
+                f"Import {len(missing_rigs)} missing rigs "
+                f"+ {len(entries)} animations"
+            )
+
+            action.triggered.connect(
+                lambda: self.run_animation_group(
+                    name,
+                    entries,
+                    include_missing_rigs=True,
+                )
+            )
+
+            menu.addSeparator()
+
+            for rig in missing_rigs:
+                info = menu.addAction(
+                    f"Missing rig: {rig.label}"
+                )
+                info.setEnabled(False)
+
+        menu.aboutToHide.connect(menu.deleteLater)
+
         menu.popup(QtGui.QCursor.pos())
 
     def navigate(self, entry):
@@ -216,12 +502,81 @@ class Browser(QtWidgets.QDialog):
                 mode=self.mode.currentText(), include_rig=include_rig, report=self.report)
             self.log.appendPlainText(f'Finished in {elapsed:.2f}s | ' + ' | '.join(f'{s}: {sum(r.status == s for r in results)}' for s in ('ok','skipped','failed')))
         self.execute(run)
+    
+    def run_animation_group(
+        self,
+        name: str,
+        entries: list[AnimationEntry],
+        *,
+        include_missing_rigs: bool = False,
+    ):
+        """Import animations belonging to a production group."""
+
+        def run():
+            failed_characters = set()
+
+            if include_missing_rigs:
+                characters = sorted({
+                    entry.character
+                    for entry in entries
+                })
+
+                for character in characters:
+                    rig = self.rigs[character]
+
+                    if self.backend.asset_exists(rig.asset_path):
+                        continue
+
+                    result = attempt(
+                        rig.name,
+                        lambda: self.backend.load_rig(rig),
+                    )
+
+                    self.report(result)
+
+                    if not self.backend.asset_exists(
+                        rig.asset_path
+                    ):
+                        failed_characters.add(character)
+
+            valid_entries = []
+
+            for entry in entries:
+                rig = self.rigs[entry.character]
+
+                if (
+                    entry.character in failed_characters
+                    or not self.backend.asset_exists(rig.asset_path)
+                ):
+                    self.report(
+                        Result(
+                            entry.name,
+                            "skipped",
+                            f"Required rig is missing: {rig.name}",
+                        )
+                    )
+                    continue
+
+                valid_entries.append(entry)
+
+            if not valid_entries:
+                return
+
+            results, elapsed = self.backend.import_animations(
+                valid_entries,
+                self.rigs,
+                mode=self.mode.currentText(),
+                report=self.report,
+            )
+
+        self.execute(run)
 
     def closeEvent(self, event):
         if self.busy:
             event.ignore()
         else:
             super().closeEvent(event)
+            
 
 
 def _pump(_delta):
