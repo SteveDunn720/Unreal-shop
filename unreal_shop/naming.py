@@ -1,4 +1,5 @@
 from typing import Literal
+import re
 
 AssetKind = Literal[
     "skeletal_mesh",
@@ -41,3 +42,27 @@ def get_asset_name(
         return name
 
     return f"{prefix}{name}"
+
+
+
+def resolve_character_code(
+    character: str,
+    character_code: str | None = None,
+) -> str:
+    """Resolve a supplied character code or generate a fallback."""
+
+    if character_code and character_code.strip():
+        code = character_code.strip().upper()
+    else:
+        code = re.sub(
+            r"[^A-Za-z0-9]",
+            "",
+            character,
+        )[:3].upper()
+
+    if not re.fullmatch(r"[A-Z0-9]+", code):
+        raise ValueError(
+            f"Invalid character code for {character!r}: {code!r}"
+        )
+
+    return code
